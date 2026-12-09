@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Record → n8n Webhook → Play</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; max-width: 760px; }
+    button { padding: 10px 14px; margin-right: 8px; margin-bottom: 8px; cursor: pointer; }
+    .row { margin: 12px 0; }
+    .status { padding: 10px; background: #f6f6f6; border-radius: 8px; white-space: pre-wrap; }
+    audio { width: 100%; margin-top: 8px; }
+    .small { color: #555; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Record → n8n → Play</h1>
+  <div class="row">
+    <label class="small">n8n Webhook URL</label><br/>
+    <input id="url" style="width:100%;padding:10px;font-size:14px;" value="WEBHOOK_URL" placeholder="http://localhost:5678/webhook-test/...." />
+  </div>
+  <div class="row">
+    <button id="startBtn">🎙️ Start recording</button>
+    <button id="stopBtn" disabled>⏹ Stop</button>
+    <button id="sendBtn" disabled>➡️ Send to n8n</button>
+  </div>
+  <div class="row">
+    <div class="small">Local recording preview</div>
+    <audio id="localPlayer" controls></audio>
+  </div>
+  <div class="row">
+    <div class="small">Response audio from n8n</div>
+    <audio id="remotePlayer" controls></audio>
+  </div>
+  <div class="row status" id="status">Idle.</div>
+<script>
+(() => {
+  const statusEl = document.getElementById("status");
+  const urlEl = document.getElementById("url");
+  const startBtn = document.getElementById("startBtn");
+  const stopBtn  = document.getElementById("stopBtn");
+  const sendBtn  = document.getElementById("sendBtn");
+  const localPlayer  = document.getElementById("localPlayer");
+  const remotePlayer = document.getElementById("remotePlayer");
+  let mediaRecorder = null;
+  let chunks = [];
+  let recordedBlob = null;
+
+  function setStatus(msg) { statusEl.textContent = msg; }
+
+  async function startRecording() {
+    setStatus("Requesting microphone permission…");
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    chunks = [];
+    recordedBlob = null;
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      recordedBlob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/webm" });
+      localPlayer.src = URL.createObjectURL(recordedBlob);
+      setStatus(`Recorded ${Math.round(recordedBlob.size/1024)} KB. Ready to send.`);
+      sendBtn.disabled = false;
+    };
+    mediaRecorder.start();
+    setStatus("Recording…");
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    sendBtn.disabled = true;
+  }
+
+  function stopRecording() {
+    if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
+    stopBtn.disabled = true;
+    startBtn.disabled = false;
+  }
+
+  async function sendToN8n() {
+    const webhookUrl = urlEl.value.trim();
+    if (!webhookUrl || webhookUrl === "WEBHOOK_URL") { alert("Paste your n8n webhook URL first."); return; }
+    if (!recordedBlob) { alert("Record something first."); return; }
+    setStatus("Uploading audio to n8n…");
+    const form = new FormData();
+    form.append("audio", recordedBlob, "recording.webm");
+    let res;
+    try {
+      res = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "ngrok-skip-browser-warning": "true" },
+        body: form
+      });
+    } catch (err) {
+      setStatus("Fetch failed:\n" + String(err));
+      return;
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      setStatus(`n8n returned HTTP ${res.status}\n${text}`);
+      return;
+    }
+    const outBlob = await res.blob();
+    remotePlayer.src = URL.createObjectURL(outBlob);
+    setStatus(`Done (${Math.round(outBlob.size/1024)} KB). Playing below.`);
+    remotePlayer.play().catch(() => {});
+  }
+
+  startBtn.addEventListener("click", () => startRecording().catch(err => setStatus("Mic error: " + String(err))));
+  stopBtn.addEventListener("click", stopRecording);
+  sendBtn.addEventListener("click", () => sendToN8n().catch(err => setStatus("Send error: " + String(err))));
+})();
+</script>
+</body>
+</html>
